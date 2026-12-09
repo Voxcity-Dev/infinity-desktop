@@ -15,10 +15,7 @@
   !define INF_WIN_W 420
   !define INF_WIN_H 340
   !define INF_COLOR_BG_HEX 0x080C16
-  !define INF_COLOR_DOCK_HEX 0x111827
   !define INF_COLOR_TEXT_HEX 0xE8EDF5
-  !define INF_COLOR_BRAND_HEX 0x9AC31C
-  !define INF_COLOR_PILL_BG_HEX 0x192216
   !define INF_COLORREF_BAR 0x001CC39A   ; #9ac31c em BGR
   !define INF_COLORREF_TRACK 0x0038241A ; #1a2438 em BGR
 
@@ -61,8 +58,6 @@
     Var /GLOBAL InfWinW
     Var /GLOBAL InfWinH
     Var /GLOBAL InfBgBitmap
-    Var /GLOBAL InfFontStatus
-    Var /GLOBAL InfFontVer
 
     Function InfinityGuiInit
       ; Mede o DPI real do monitor principal (padrão 96 = 100%)
@@ -130,7 +125,8 @@
       System::Call "user32::MoveWindow(p $R1, i 0, i 0, i $InfWinW, i $InfWinH, i 1)"
       SetCtlColors $R1 ${INF_COLOR_TEXT_HEX} ${INF_COLOR_BG_HEX}
 
-      ; Esconde lista e botão de detalhes
+      ; Esconde status padrão, lista e botão de detalhes (toda a tipografia está no BMP 2× retina)
+      !insertmacro InfHideCtrl $R1 1006
       !insertmacro InfHideCtrl $R1 1016
       !insertmacro InfHideCtrl $R1 1027
 
@@ -140,50 +136,12 @@
       System::Call 'user32::LoadImageW(p 0, w "$PLUGINSDIR\installer-vitrine.bmp", i 0, i $InfWinW, i $InfWinH, i 0x0010) p .r0'
       StrCpy $InfBgBitmap $0
 
-      ; Controle STATIC de fundo com o BMP (WS_CHILD | WS_VISIBLE | SS_BITMAP = 0x5000000E)
-      System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i 0x5000000E, i 0, i 0, i $InfWinW, i $InfWinH, p $R1, p 0, p 0, p 0) p .r2'
+      ; Controle STATIC de fundo com o BMP (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_BITMAP = 0x5400000E)
+      System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i 0x5400000E, i 0, i 0, i $InfWinW, i $InfWinH, p $R1, p 0, p 0, p 0) p .r2'
       ${If} $2 != 0
       ${AndIf} $InfBgBitmap != 0
         SendMessage $2 0x0172 0 $InfBgBitmap ; STM_SETIMAGE (IMAGE_BITMAP = 0)
-        ; Coloca no fundo do Z-order (HWND_BOTTOM = 1)
         System::Call "user32::SetWindowPos(p $2, p 1, i 0, i 0, i $InfWinW, i $InfWinH, i 0x0013)"
-      ${EndIf}
-
-      ; Fontes Segoe UI Semibold escaladas por DPI
-      !insertmacro InfScale $3 14
-      IntOp $3 0 - $3
-      System::Call 'gdi32::CreateFontW(i $3, i 0, i 0, i 0, i 600, i 0, i 0, i 0, i 1, i 0, i 0, i 5, i 0, w "Segoe UI") p .r4'
-      StrCpy $InfFontStatus $4
-
-      !insertmacro InfScale $3 12
-      IntOp $3 0 - $3
-      System::Call 'gdi32::CreateFontW(i $3, i 0, i 0, i 0, i 600, i 0, i 0, i 0, i 1, i 0, i 0, i 5, i 0, w "Segoe UI") p .r4'
-      StrCpy $InfFontVer $4
-
-      ; Pílula de versão dinâmica (v${VERSION}) centralizada dentro da pílula desenhada no BMP
-      !insertmacro InfScale $R2 178
-      !insertmacro InfScale $R3 175
-      !insertmacro InfScale $R4 64
-      !insertmacro InfScale $R5 15
-      System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "v${VERSION}", i 0x50000001, i $R2, i $R3, i $R4, i $R5, p $R1, p 0, p 0, p 0) p .r5'
-      ${If} $5 != 0
-        SendMessage $5 ${WM_SETFONT} $InfFontVer 1
-        SetCtlColors $5 ${INF_COLOR_BRAND_HEX} ${INF_COLOR_PILL_BG_HEX}
-        System::Call "user32::SetWindowPos(p $5, p 0, i 0, i 0, i 0, i 0, i 0x0013)"
-      ${EndIf}
-
-      ; Rótulo de status (IDC_INTROTEXT = 1006) sobre a faixa inferior (#111827)
-      GetDlgItem $R6 $R1 1006
-      ${If} $R6 != 0
-        !insertmacro InfScale $R2 28
-        !insertmacro InfScale $R3 236
-        !insertmacro InfScale $R4 364
-        !insertmacro InfScale $R5 18
-        System::Call "user32::MoveWindow(p $R6, i $R2, i $R3, i $R4, i $R5, i 1)"
-        SendMessage $R6 ${WM_SETFONT} $InfFontStatus 1
-        SetCtlColors $R6 ${INF_COLOR_TEXT_HEX} ${INF_COLOR_DOCK_HEX}
-        SendMessage $R6 ${WM_SETTEXT} 0 "STR:Instalando o aplicativo..."
-        System::Call "user32::SetWindowPos(p $R6, p 0, i 0, i 0, i 0, i 0, i 0x0013)"
       ${EndIf}
 
       ; Barra de progresso real do NSIS/Nsis7z (IDC_PROGRESS = 1004) em verde Infinity
@@ -212,14 +170,6 @@
       ${If} $InfBgBitmap != 0
         System::Call "gdi32::DeleteObject(p $InfBgBitmap)"
         StrCpy $InfBgBitmap 0
-      ${EndIf}
-      ${If} $InfFontStatus != 0
-        System::Call "gdi32::DeleteObject(p $InfFontStatus)"
-        StrCpy $InfFontStatus 0
-      ${EndIf}
-      ${If} $InfFontVer != 0
-        System::Call "gdi32::DeleteObject(p $InfFontVer)"
-        StrCpy $InfFontVer 0
       ${EndIf}
       HideWindow
       ${If} ${isUpdated}

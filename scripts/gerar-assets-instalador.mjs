@@ -10,13 +10,15 @@
  *   · envio 09/12 10:14 · "Como fechar a faixa inferior da Vitrine em dois níveis?" → "2 · Faixa limpa + assinatura central"
  */
 import { createRequire } from 'node:module'
-import { writeFileSync, copyFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, copyFileSync, mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
 const require = createRequire(import.meta.url)
+const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'))
+const VERSAO = `v${pkg.version}`
 
 // Localiza Playwright instalado no workspace (ou no repo local)
 function carregarPlaywright() {
@@ -103,10 +105,8 @@ const htmlIcone = `<!doctype html>
 </html>`
 
 // HTML da Vitrine em dois níveis (420×340 lógicos renderizados a 2× = 840×680)
-// Áreas reservadas para controles nativos NSIS:
-//  - Pílula de versão: x=176..244, y=170..194 (interior sólido #192216, NSIS desenha v${VERSION})
-//  - Status: x=28..392, y=236..254 (sobre faixa sólida #111827)
-//  - Barra de progresso real: x=28..392, y=262..272 (sobre faixa sólida #111827)
+// Área reservada para controle nativo NSIS:
+//  - Barra de progresso real: x=28..392, y=262..270 (sobre faixa sólida #111827)
 const htmlVitrine = `<!doctype html>
 <html>
 <head><meta charset="utf-8"><style>
@@ -164,17 +164,34 @@ const htmlVitrine = `<!doctype html>
   }
   .ver-pill {
     margin-top: 9px;
-    width: 72px;
+    padding: 0 12px;
     height: 24px;
     border-radius: 999px;
-    background: #192216;
+    background: rgba(154, 195, 28, 0.12);
     border: 1px solid rgba(154, 195, 28, 0.34);
+    color: #9ac31c;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .dock {
     height: 122px;
     background: #111827;
     border-top: 1px solid #222f46;
     position: relative;
+  }
+  .status {
+    position: absolute;
+    left: 28px;
+    right: 28px;
+    top: 18px;
+    font-size: 13px;
+    line-height: 1.3;
+    font-weight: 600;
+    color: #e8edf5;
   }
   .sign {
     position: absolute;
@@ -195,9 +212,10 @@ const htmlVitrine = `<!doctype html>
         </svg>
       </div>
       <div class="title">Infinity</div>
-      <div class="ver-pill"></div>
+      <div class="ver-pill">${VERSAO}</div>
     </div>
     <div class="dock">
+      <div class="status">Instalando o aplicativo…</div>
       <div class="sign">
         <svg viewBox="0 0 1066 316" width="56" height="17">
           <path fill="#a5c73f" fill-rule="evenodd" d="${VOX_VERDE_PATH}"/>
