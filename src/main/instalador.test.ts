@@ -16,6 +16,21 @@ describe('instalador Windows (Vitrine One-Click)', () => {
     expect(iconeApp.equals(iconeRenderer)).toBe(true)
   })
 
+  it('gera resources/icon.ico multi-resolução (16..256px) para evitar serrilhado no Explorer', () => {
+    const ico = readFileSync(resolve(ROOT, 'resources/icon.ico'))
+
+    expect(ico.readUInt16LE(0)).toBe(0)
+    expect(ico.readUInt16LE(2)).toBe(1) // ICO
+    const count = ico.readUInt16LE(4)
+    expect(count).toBe(7)
+    const tamanhos: number[] = []
+    for (let i = 0; i < count; i++) {
+      const off = 6 + i * 16
+      tamanhos.push(ico[off] === 0 ? 256 : ico[off])
+    }
+    expect(tamanhos).toEqual([16, 24, 32, 48, 64, 128, 256])
+  })
+
   it('gera resources/installer-vitrine.bmp como BMP 24-bit BI_RGB 840x680 (2x de 420x340)', () => {
     const bmp = readFileSync(resolve(ROOT, 'resources/installer-vitrine.bmp'))
 
