@@ -17,6 +17,7 @@
     "build:linux": "npm run build && electron-builder --linux --config",
     "build:dir": "npm run build && electron-builder --win --dir --config",
     "sync-audit": "npx tsx scripts/sync-audit.ts",
+    "assets:instalador": "node scripts/gerar-assets-instalador.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.preload.json",
     "test": "vitest run"
   },

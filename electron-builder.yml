@@ -23,9 +23,12 @@ win:
   # electron-builder auto-converts icon.png from buildResources to .ico
 nsis:
   oneClick: false
-  allowToChangeInstallationDirectory: true
+  allowToChangeInstallationDirectory: false
+  runAfterFinish: true
   shortcutName: Infinity
   artifactName: "Infinity-Setup.${ext}"
+  include: resources/installer.nsh
+  language: "1046"
 mac:
   target:
     - target: dmg
