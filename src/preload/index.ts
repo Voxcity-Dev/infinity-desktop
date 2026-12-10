@@ -3,13 +3,31 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 // Expose protected APIs to the renderer process via window.electronAPI
 const electronAPI = {
   // --- Notifications ---
-  showNotification: (title: string, body: string, options?: { silent?: boolean; tag?: string }) =>
-    ipcRenderer.invoke('show-notification', title, body, options),
+  showNotification: (
+    title: string,
+    body: string,
+    options?: {
+      silent?: boolean
+      tag?: string
+      attribution?: string
+      avatar?: { initials?: string; category?: 'email' | 'chat' | 'fila' }
+      actions?: Array<{ id: string; label: string; bringToFront?: boolean }>
+    },
+  ) => ipcRenderer.invoke('show-notification', title, body, options),
 
   onNotificationClicked: (callback: (tag?: string) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, tag?: string) => callback(tag)
     ipcRenderer.on('notification-clicked', handler)
     return () => ipcRenderer.removeListener('notification-clicked', handler)
+  },
+
+  onNotificationAction: (callback: (payload: { tag?: string; action: string }) => void) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      payload: { tag?: string; action: string },
+    ) => callback(payload)
+    ipcRenderer.on('notification-action', handler)
+    return () => ipcRenderer.removeListener('notification-action', handler)
   },
 
   // --- File Downloads ---

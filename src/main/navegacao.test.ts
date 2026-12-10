@@ -257,6 +257,28 @@ describe('interpretarDeepLink', () => {
     const r = interpretarDeepLink('infinity://x//evil.com')
     expect(r).toEqual({ tipo: 'rota', rota: '/x/evil.com' })
   })
+
+  it('aviso de toast nativo extrai ação e ficha', () => {
+    expect(interpretarDeepLink('infinity://aviso/mark-read?f=abc')).toEqual({
+      tipo: 'aviso',
+      acao: 'mark-read',
+      ficha: 'abc',
+    })
+    expect(interpretarDeepLink('infinity://aviso/abrir?f=abc')).toEqual({
+      tipo: 'aviso',
+      acao: 'abrir',
+      ficha: 'abc',
+    })
+  })
+
+  it.each([
+    'infinity://aviso/',
+    'infinity://aviso/MarkRead?f=abc',
+    'infinity://aviso/mark-read/extra?f=abc',
+    `infinity://aviso/${'a'.repeat(33)}?f=abc`,
+  ])('recusa ação de aviso inválida: %s', (url) => {
+    expect(interpretarDeepLink(url)).toBeNull()
+  })
 })
 
 describe('linkNoArgv (#34766)', () => {

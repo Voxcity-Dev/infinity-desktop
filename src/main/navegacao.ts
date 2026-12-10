@@ -120,14 +120,17 @@ export type DeepLink =
   | { tipo: 'rota'; rota: string }
   | { tipo: 'discar'; numero: string }
   | { tipo: 'chamada'; acao: AcaoDeChamada; ficha?: string }
+  | { tipo: 'aviso'; acao: string; ficha?: string }
 
 const ACOES_DE_CHAMADA: readonly AcaoDeChamada[] = ['atender', 'recusar', 'abrir']
+const ACAO_DE_AVISO = /^[a-z0-9_-]{1,32}$/
 
 /**
  * Formatos aceitos:
  *   infinity://chat/CONVERSA_ID  → /tela-operacao/chat?id=CONVERSA_ID
  *   infinity://call/NUMERO       → discagem no softphone
  *   infinity://chamada/atender   → atende a chamada que toca (também recusar e abrir)
+ *   infinity://aviso/ACAO?f=ID   → ação de botão ou clique no toast nativo do Windows
  *   infinity://dashboard         → /dashboard
  *   infinity://caminho/...?q     → /caminho/...?q (a query vai junto, #32894:
  *                                  os avisos do sino levam a /usuarios?pendencias=<id>)
@@ -153,6 +156,13 @@ export function interpretarDeepLink(url: string): DeepLink | null {
     if (!ACOES_DE_CHAMADA.includes(acao)) return null
     const ficha = u.searchParams.get('f')
     return ficha ? { tipo: 'chamada', acao, ficha } : { tipo: 'chamada', acao }
+  }
+  // Os botões e clique do toast nativo do Windows (aviso-windows.ts).
+  if (caminho.startsWith('aviso/')) {
+    const acao = caminho.slice(6).replace(/\/$/, '')
+    if (!ACAO_DE_AVISO.test(acao)) return null
+    const ficha = u.searchParams.get('f')
+    return ficha ? { tipo: 'aviso', acao, ficha } : { tipo: 'aviso', acao }
   }
   if (caminho === 'dashboard' || caminho === 'dashboard/') return { tipo: 'rota', rota: '/dashboard' }
   return { tipo: 'rota', rota: `/${caminho}${u.search}` }
