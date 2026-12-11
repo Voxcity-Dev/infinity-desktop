@@ -3,6 +3,7 @@ import { join } from 'path'
 import { pathToFileURL } from 'url'
 import { is } from '@electron-toolkit/utils'
 import { setupIpcHandlers } from './ipc-handlers'
+import { setupCapturaDeReuniao } from './captura'
 import { createTray, updateCallState, updateBadgeCount, destroyTray } from './tray'
 import { setupAutoUpdater } from './updater'
 import { setupStartup } from './startup'
@@ -51,7 +52,21 @@ const PERMISSOES_DO_APP = [
   'clipboard-read',
   'clipboard-sanitized-write',
   'fullscreen',
+  // Captura de reunião do computador: o getDisplayMedia só segue com o pedido
+  // armado pelo próprio site (captura.ts).
+  'display-capture',
 ]
+
+// macOS: o Electron só documenta o áudio do sistema ('loopback') no Windows; no
+// Mac o Chromium o entrega pelo ScreenCaptureKit com estas flags, ligadas antes
+// do whenReady. Sem a permissão de Gravação de Tela a captura segue só com o
+// microfone.
+if (process.platform === 'darwin') {
+  app.commandLine.appendSwitch(
+    'enable-features',
+    'MacLoopbackAudioForScreenShare,MacCatapLoopbackAudioForScreenShare',
+  )
+}
 
 function getIconPath(): string {
   return is.dev
@@ -410,6 +425,7 @@ if (!gotTheLock) {
     )
 
     setupIpcHandlers(ENDERECO_DO_APP)
+    setupCapturaDeReuniao(ENDERECO_DO_APP, () => mainWindow)
     setupStartup(ENDERECO_DO_APP)
     setupAvisoDeChamada(ENDERECO_DO_APP, mostrarJanela)
     registrarIpcDaJanela()

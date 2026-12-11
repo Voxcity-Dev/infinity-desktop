@@ -6,6 +6,9 @@ let tray: Tray | null = null
 let currentCallState: 'idle' | 'ringing' | 'in-call' = 'idle'
 let currentBadgeCount = 0
 
+export type EstadoDaCaptura = 'parada' | 'gravando' | 'pausada'
+let currentCapturaState: EstadoDaCaptura = 'parada'
+
 function getIconPath(): string {
   // In dev: icon is in project resources folder
   // In prod: electron-builder copies it to process.resourcesPath via extraResources
@@ -76,6 +79,27 @@ export function updateTrayMenu(mainWindow: BrowserWindow): void {
     )
   }
 
+  // Captura de reunião: controle fora da janela (o Zoom em tela cheia cobre o app).
+  const capturaItems: Electron.MenuItemConstructorOptions[] = []
+  const acaoDaCaptura = (acao: 'pausar' | 'retomar' | 'encerrar') => () =>
+    mainWindow.webContents.send('captura-acao', acao)
+
+  if (currentCapturaState === 'gravando') {
+    capturaItems.push(
+      { label: 'Pausar captura', click: acaoDaCaptura('pausar') },
+      { label: 'Encerrar captura', click: acaoDaCaptura('encerrar') },
+      { type: 'separator' },
+    )
+  }
+
+  if (currentCapturaState === 'pausada') {
+    capturaItems.push(
+      { label: 'Retomar captura', click: acaoDaCaptura('retomar') },
+      { label: 'Encerrar captura', click: acaoDaCaptura('encerrar') },
+      { type: 'separator' },
+    )
+  }
+
   const footerItems: Electron.MenuItemConstructorOptions[] = [
     {
       label: 'Sair',
@@ -85,7 +109,12 @@ export function updateTrayMenu(mainWindow: BrowserWindow): void {
     },
   ]
 
-  const contextMenu = Menu.buildFromTemplate([...baseItems, ...callItems, ...footerItems])
+  const contextMenu = Menu.buildFromTemplate([
+    ...baseItems,
+    ...callItems,
+    ...capturaItems,
+    ...footerItems,
+  ])
   tray.setContextMenu(contextMenu)
 }
 
@@ -97,6 +126,11 @@ export function updateCallState(
   updateTrayMenu(mainWindow)
 
   updateTrayTooltip()
+}
+
+export function updateCapturaState(estado: EstadoDaCaptura, mainWindow: BrowserWindow): void {
+  currentCapturaState = estado
+  updateTrayMenu(mainWindow)
 }
 
 export function updateBadgeCount(count: number): void {

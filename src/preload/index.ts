@@ -53,6 +53,19 @@ const electronAPI = {
   // --- Window ---
   setTitle: (title: string) => ipcRenderer.send('set-title', title),
 
+  // --- Captura de reunião do computador (áudio do sistema + microfone) ---
+  /** Arma o próximo getDisplayMedia desta janela; loopback=false: sem áudio do sistema. */
+  armarCapturaDoSistema: () =>
+    ipcRenderer.invoke('captura-armar') as Promise<{ loopback: boolean } | undefined>,
+  avisarEstadoDaCaptura: (estado: 'parada' | 'gravando' | 'pausada') =>
+    ipcRenderer.send('captura-estado', estado),
+  onAcaoDaCaptura: (callback: (acao: 'pausar' | 'retomar' | 'encerrar') => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, acao: 'pausar' | 'retomar' | 'encerrar') =>
+      callback(acao)
+    ipcRenderer.on('captura-acao', handler)
+    return () => ipcRenderer.removeListener('captura-acao', handler)
+  },
+
   // --- Bloqueio de captura do sistema ("ver uma vez" do chat, #32852) ---
   setProtecaoDeCaptura: (ligada: boolean) => ipcRenderer.send('protecao-de-captura', ligada),
 
