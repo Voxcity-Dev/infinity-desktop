@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeTheme, session, shell } from '
 import { join } from 'path'
 import { pathToFileURL } from 'url'
 import { is } from '@electron-toolkit/utils'
-import { setupIpcHandlers } from './ipc-handlers'
+import { setupIpcHandlers, tratarLinkDeAviso } from './ipc-handlers'
 import { setupCapturaDeReuniao } from './captura'
 import { createTray, updateCallState, updateBadgeCount, destroyTray } from './tray'
 import { setupAutoUpdater } from './updater'
@@ -121,6 +121,10 @@ function handleDeepLink(url: string): void {
     if (link.acao !== 'recusar') mostrarJanela()
     if (link.acao === 'atender') mainWindow?.webContents.send('tray-action', 'answer')
     if (link.acao === 'recusar') mainWindow?.webContents.send('tray-action', 'reject')
+    return
+  }
+  if (link.tipo === 'aviso') {
+    tratarLinkDeAviso(link.acao, link.ficha, mostrarJanela)
     return
   }
   if (link.tipo === 'discar') {

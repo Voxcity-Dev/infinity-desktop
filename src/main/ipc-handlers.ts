@@ -1,7 +1,68 @@
 import { app, ipcMain, Notification, dialog, BrowserWindow, shell } from 'electron'
+import { existsSync, mkdirSync, writeFileSync } from 'fs'
 import { writeFile } from 'fs/promises'
+import { join } from 'path'
 import { soDoApp } from './origem'
 import { salvarAoLado } from './ao-lado'
+import {
+  RegistroDeFichasDeAviso,
+  chaveCacheAvatar,
+  deveUsarToastNativo,
+  gerarPngAvatar,
+  montarToastDeAviso,
+  normalizarOpcoesDeAviso,
+  type AvatarDeAviso,
+  type OpcoesDeAvisoBrutas,
+} from './aviso-windows'
+
+const registroDeFichasDeAviso = new RegistroDeFichasDeAviso()
+const avataresCacheados = new Set<string>()
+
+function obterCaminhoAvatar(avatar: AvatarDeAviso): string | undefined {
+  try {
+    const pasta = join(app.getPath('userData'), 'toast-avatars')
+    const chave = chaveCacheAvatar(avatar)
+    const arquivo = join(pasta, `${chave}.png`)
+    if (!avataresCacheados.has(arquivo)) {
+      if (!existsSync(arquivo)) {
+        mkdirSync(pasta, { recursive: true })
+        writeFileSync(arquivo, gerarPngAvatar(avatar))
+      }
+      avataresCacheados.add(arquivo)
+    }
+    return arquivo
+  } catch (erro) {
+    console.warn('[toast-avatar] falha ao gerar PNG de avatar:', erro)
+    return undefined
+  }
+}
+
+export function tratarLinkDeAviso(
+  acao: string,
+  ficha: string | undefined,
+  mostrarJanela: () => void,
+): void {
+  const resultado = registroDeFichasDeAviso.consumir(ficha, acao)
+  if (!resultado) {
+    console.warn('[deep-link] ação de aviso sem ficha válida: ignorada')
+    if (acao === 'abrir') mostrarJanela()
+    return
+  }
+
+  if (resultado.bringToFront) mostrarJanela()
+
+  const win = BrowserWindow.getAllWindows()[0]
+  if (!win) return
+
+  if (resultado.tipo === 'abrir') {
+    win.webContents.send('notification-clicked', resultado.tag)
+  } else {
+    win.webContents.send('notification-action', {
+      tag: resultado.tag,
+      action: resultado.action,
+    })
+  }
+}
 
 export function setupIpcHandlers(enderecoDoApp: string): void {
   // --- Native Notifications ---
@@ -9,11 +70,25 @@ export function setupIpcHandlers(enderecoDoApp: string): void {
     'show-notification',
     soDoApp(
       enderecoDoApp,
-      (_event, title: string, body: string, options?: { silent?: boolean; tag?: string }) => {
+      (_event, title: string, body: string, options?: OpcoesDeAvisoBrutas) => {
+        const opcoes = normalizarOpcoesDeAviso(title, body, options)
+
+        if (deveUsarToastNativo(opcoes)) {
+          const ficha = registroDeFichasDeAviso.registrar({
+            tag: opcoes.tag,
+            actions: opcoes.actions,
+          })
+          const caminhoAvatar = opcoes.avatar ? obterCaminhoAvatar(opcoes.avatar) : undefined
+          const toastXml = montarToastDeAviso(opcoes, ficha, caminhoAvatar)
+          const notification = new Notification({ toastXml })
+          notification.show()
+          return
+        }
+
         const notification = new Notification({
-          title,
-          body,
-          silent: options?.silent ?? false,
+          title: opcoes.title,
+          body: opcoes.body,
+          silent: opcoes.silent,
           icon: undefined, // Uses app icon by default
         })
         notification.show()
@@ -25,7 +100,7 @@ export function setupIpcHandlers(enderecoDoApp: string): void {
             win.show()
             win.focus()
             // Notify renderer that this notification was clicked
-            win.webContents.send('notification-clicked', options?.tag)
+            win.webContents.send('notification-clicked', opcoes.tag)
           }
         })
       },
