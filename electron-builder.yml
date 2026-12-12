@@ -16,16 +16,21 @@ protocols:
     schemes:
       - infinity
 win:
+  icon: resources/icon.ico
   target:
     - target: nsis
       arch:
         - x64
-  # electron-builder auto-converts icon.png from buildResources to .ico
 nsis:
   oneClick: false
-  allowToChangeInstallationDirectory: true
+  allowToChangeInstallationDirectory: false
+  runAfterFinish: true
   shortcutName: Infinity
   artifactName: "Infinity-Setup.${ext}"
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
+  include: resources/installer.nsh
+  language: "1046"
 mac:
   target:
     - target: dmg
