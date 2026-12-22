@@ -17,6 +17,11 @@ protocols:
       - infinity
 win:
   icon: resources/icon.ico
+  signtoolOptions:
+    signingHashAlgorithms:
+      - sha256
+    publisherName:
+      - "CN=VOXCITY TECNOLOGIA LTDA, O=VOXCITY TECNOLOGIA LTDA, C=BR"
   target:
     - target: nsis
       arch:
