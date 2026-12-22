@@ -1,0 +1,682 @@
+# Infinity Desktop: build, assinatura digital Windows (Certum OV Cloud) e publicacao opcional (dispatch).
+#
+# Isolamento de segredos (zero-trust, mesmo padrao do Infinity Remote #51345):
+# - CERTUM_EMAIL e CERTUM_OTP vivem exclusivamente no GitHub Environment protegido
+#   `windows-signing` (revisor obrigatorio: voxcitydev, branch exclusiva: main).
+# - Os dois jobs que leem CERTUM_OTP (`sign-internals-windows-x64` e
+#   `sign-installer-windows-x64`) NAO executam `npm ci`, NAO carregam `node_modules`
+#   e usam apenas `ssign` (v0.1.12 com SHA-256 fixado), Python stdlib (`scripts/windows/assinatura.py`)
+#   e `signtool.exe` do Windows SDK.
+# - `Uninstall Infinity.exe` e capturado no build, assinado no Job 2 e reinjetado no Job 3
+#   via `scripts/windows/sign-hook.cjs`, preservando `resources/elevate.exe` assinado com
+#   `-c.nsis.packElevateHelper=false`.
+# - Apos assinar `Infinity-Setup.exe`, o Job 5 regera `Infinity-Setup.exe.blockmap` via
+#   `app-builder.exe blockmap`, recalcula `latest.yml` e audita o instalador final + conteudo interno.
+name: Infinity Desktop Windows x64 (dispatch)
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      assinar:
+        description: "Assinar binarios PE, desinstalador e Infinity-Setup.exe (Certum OV Cloud)"
+        required: false
+        default: true
+        type: boolean
+      publicar_release:
+        description: "Publicar GitHub Release oficial (somente na main, com assinar=true e tag_esperada=v<package.json>)"
+        required: false
+        default: false
+        type: boolean
+      tag_esperada:
+        description: "Obrigatorio quando publicar_release=true: tag exata esperada, ex. v1.2.0 (deve bater com package.json)"
+        required: false
+        default: ""
+        type: string
+
+run-name: "Infinity Desktop Windows x64 (assinar=${{ inputs.assinar }}, release=${{ inputs.publicar_release }})"
+
+env:
+  NODE_VERSION: "22"
+  SSIGN_VERSION: "v0.1.12"
+  SSIGN_WIN_ZIP_SHA256: "3f0b435fc705d3ab9009633abb7ea08f8975decafcf36d704c0f0a12efc461e7"
+  CERTUM_TSA_URL: "http://time.certum.pl/"
+
+jobs:
+  build-windows-x64:
+    name: Build e testes Windows x64
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.validar.outputs.version }}
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Validar parametros de assinatura e release
+        id: validar
+        shell: bash
+        env:
+          ASSINAR: ${{ inputs.assinar }}
+          PUBLICAR_RELEASE: ${{ inputs.publicar_release }}
+          TAG_ESPERADA: ${{ inputs.tag_esperada }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version" | tr -d '\r')
+          if [ -z "$VERSION" ]; then
+            echo "ERRO: versao ausente em package.json." >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Versao do package.json: $VERSION (ref=$GITHUB_REF, assinar=$ASSINAR, publicar_release=$PUBLICAR_RELEASE)"
+
+          if [ "$PUBLICAR_RELEASE" = "true" ]; then
+            if [ "$ASSINAR" != "true" ]; then
+              echo "ERRO: publicar_release=true exige assinar=true." >&2
+              exit 1
+            fi
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "ERRO: publicar_release=true permitido somente na branch main (atual: $GITHUB_REF)." >&2
+              exit 1
+            fi
+            EXPECTED="v${VERSION}"
+            if [ "$TAG_ESPERADA" != "$EXPECTED" ]; then
+              echo "ERRO: tag_esperada ('$TAG_ESPERADA') deve bater exatamente com '$EXPECTED'." >&2
+              exit 1
+            fi
+            if gh release view "$EXPECTED" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "ERRO: GitHub Release '$EXPECTED' ja existe em $GITHUB_REPOSITORY." >&2
+              exit 1
+            fi
+            echo "OK: travas de publicacao validadas para $EXPECTED."
+          fi
+
+      - name: Testar utilitario de assinatura no Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B scripts/windows/test_assinatura.py -v
+
+      - name: Instalar dependencias, typecheck, testes e build
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Preparar win-unpacked e capturar uninstaller (modo assinado)
+        if: inputs.assinar
+        shell: bash
+        env:
+          INFINITY_SIGN_HOOK_MODE: capture-uninstaller
+          INFINITY_UNINSTALLER_CAPTURE_PATH: staging-unpacked/uninstaller/Uninstall-Infinity.exe
+          INFINITY_SIGN_HOOK_MARKER: ${{ runner.temp }}\captured-uninstaller.ok
+        run: |
+          set -euo pipefail
+          npx electron-builder --win nsis --config --publish never \
+            -c.win.signtoolOptions.sign=./scripts/windows/sign-hook.cjs
+
+          if [ ! -f "$RUNNER_TEMP/captured-uninstaller.ok" ]; then
+            echo "ERRO: sign-hook.cjs nao capturou __uninstaller.exe." >&2
+            exit 1
+          fi
+          if [ ! -s "staging-unpacked/uninstaller/Uninstall-Infinity.exe" ]; then
+            echo "ERRO: staging-unpacked/uninstaller/Uninstall-Infinity.exe ausente ou vazio." >&2
+            exit 1
+          fi
+          APP_UPDATE="release/win-unpacked/resources/app-update.yml"
+          if [ ! -f "$APP_UPDATE" ]; then
+            echo "ERRO: $APP_UPDATE nao gerado pelo electron-builder." >&2
+            exit 1
+          fi
+          cat "$APP_UPDATE"
+          if ! grep -Fq "CN=VOXCITY TECNOLOGIA LTDA, O=VOXCITY TECNOLOGIA LTDA, C=BR" "$APP_UPDATE"; then
+            echo "ERRO: publisherName da Voxcity ausente em $APP_UPDATE." >&2
+            exit 1
+          fi
+
+          mv release/win-unpacked staging-unpacked/win-unpacked
+          ls -la staging-unpacked/win-unpacked staging-unpacked/uninstaller
+
+      - name: Upload staging win-unpacked e uninstaller
+        if: inputs.assinar
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: staging-unpacked-windows-x64
+          path: staging-unpacked
+          retention-days: 1
+
+      - name: Empacotar instalador sem assinatura (modo teste assinar=false)
+        if: ${{ !inputs.assinar }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx electron-builder --win nsis --config --publish never \
+            -c.win.verifyUpdateCodeSignature=false
+
+          if [ ! -s "release/Infinity-Setup.exe" ] || [ ! -s "release/latest.yml" ]; then
+            echo "ERRO: release/Infinity-Setup.exe ou release/latest.yml nao gerados." >&2
+            exit 1
+          fi
+          mkdir -p StagingUnsigned
+          cp release/Infinity-Setup.exe release/latest.yml StagingUnsigned/
+          ls -la StagingUnsigned
+
+      - name: Upload staging instalador sem assinatura
+        if: ${{ !inputs.assinar }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: staging-unsigned-installer-windows-x64
+          path: StagingUnsigned
+          retention-days: 1
+
+  sign-internals-windows-x64:
+    name: Assinar binarios PE internos e desinstalador
+    needs: [build-windows-x64]
+    if: inputs.assinar
+    runs-on: windows-2022
+    environment: windows-signing
+    permissions:
+      contents: read
+    steps:
+      - name: Conferir credenciais Certum SimplySign
+        shell: bash
+        env:
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CERTUM_EMAIL:-}" ] || [ -z "${CERTUM_OTP:-}" ]; then
+            echo "ERRO: secrets CERTUM_EMAIL e CERTUM_OTP ausentes no Environment 'windows-signing'." >&2
+            exit 1
+          fi
+          echo "OK: credenciais Certum presentes (email len=${#CERTUM_EMAIL}; otp len=${#CERTUM_OTP})"
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Download staging win-unpacked e uninstaller
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: staging-unpacked-windows-x64
+          path: ./staging-unpacked
+
+      - name: Baixar e verificar SHA256 do ssign
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = Join-Path $env:RUNNER_TEMP 'sign-tools'
+          New-Item -ItemType Directory -Force -Path $tools | Out-Null
+
+          $ssignZip = Join-Path $tools 'ssign.zip'
+          Invoke-WebRequest -Uri "https://github.com/Le-Syl21/ssign/releases/download/$($env:SSIGN_VERSION)/ssign-windows-x86_64.zip" -OutFile $ssignZip
+          $actual = (Get-FileHash -Path $ssignZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:SSIGN_WIN_ZIP_SHA256.ToLowerInvariant()) {
+            throw "SHA256 divergente em $ssignZip (obtido=$actual, esperado=$($env:SSIGN_WIN_ZIP_SHA256))"
+          }
+          Write-Host "OK SHA256 $ssignZip ($actual)"
+
+          Expand-Archive -Path $ssignZip -DestinationPath $tools -Force
+          $ssignExe = Join-Path $tools 'ssign.exe'
+          if (-not (Test-Path $ssignExe)) { throw "ssign.exe nao encontrado apos extracao: $ssignExe" }
+          "SIGN_TOOLS=$tools" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Assinar PE internos e desinstalador com ssign + RFC 3161
+        shell: bash
+        env:
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+          SIGN_EXPECTED_PUBLISHER: ${{ vars.SIGN_EXPECTED_PUBLISHER }}
+          XDG_RUNTIME_DIR: ${{ runner.temp }}\ssign-cache
+        run: |
+          set -euo pipefail
+          python3 scripts/windows/assinatura.py listar \
+            --pasta staging-unpacked/win-unpacked \
+            --extra staging-unpacked/uninstaller/Uninstall-Infinity.exe \
+            --saida-lista "$RUNNER_TEMP/alvos-pe.txt" \
+            --saida-preservados "$RUNNER_TEMP/preservados-pe.txt" >/dev/null
+
+          mapfile -t ALVOS < <(tr -d '\r' < "$RUNNER_TEMP/alvos-pe.txt")
+          if [ "${#ALVOS[@]}" -eq 0 ]; then
+            echo "ERRO: nenhum binario PE retornado para assinatura." >&2
+            exit 1
+          fi
+          echo "Assinando ${#ALVOS[@]} binario(s) PE com Certum OV..."
+          printf '  - %s\n' "${ALVOS[@]}"
+
+          "$SIGN_TOOLS/ssign.exe" \
+            -n "Infinity Desktop" \
+            -u "https://infinity.voxcity.com.br" \
+            --timestamp-url "$CERTUM_TSA_URL" \
+            "${ALVOS[@]}"
+
+          VER_ARGS=(--lista "$RUNNER_TEMP/alvos-pe.txt")
+          if [ -n "${SIGN_EXPECTED_PUBLISHER:-}" ]; then
+            VER_ARGS+=(--editor "$SIGN_EXPECTED_PUBLISHER")
+          fi
+          python3 scripts/windows/assinatura.py verificar "${VER_ARGS[@]}"
+
+          if [ -s "$RUNNER_TEMP/preservados-pe.txt" ]; then
+            echo "Validando assinatura original de DLL(s) terceira(s) preservada(s):"
+            cat "$RUNNER_TEMP/preservados-pe.txt"
+            python3 scripts/windows/assinatura.py verificar \
+              --lista "$RUNNER_TEMP/preservados-pe.txt" \
+              --sem-timestamp \
+              --qualquer-algoritmo
+          fi
+
+      - name: Limpar cache temporario de sessao Certum
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'ssign-cache')
+
+      - name: Upload staging win-unpacked e uninstaller assinados
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: staging-signed-unpacked-windows-x64
+          path: staging-unpacked
+          retention-days: 1
+
+  package-signed-windows-x64:
+    name: Empacotar NSIS com PE e desinstalador assinados
+    needs: [build-windows-x64, sign-internals-windows-x64]
+    if: inputs.assinar
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Download staging win-unpacked e uninstaller assinados
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: staging-signed-unpacked-windows-x64
+          path: ./staging-signed
+
+      - name: Confirmar assinatura do uninstaller antes de empacotar
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/windows/assinatura.py verificar \
+            --arquivos staging-signed/uninstaller/Uninstall-Infinity.exe \
+            --editor Voxcity
+
+      - name: Instalar dependencias e empacotar NSIS preservando assinaturas
+        shell: bash
+        env:
+          INFINITY_SIGN_HOOK_MODE: inject-uninstaller
+          INFINITY_SIGNED_UNINSTALLER_PATH: staging-signed/uninstaller/Uninstall-Infinity.exe
+          INFINITY_SIGN_HOOK_MARKER: ${{ runner.temp }}\injected-uninstaller.ok
+        run: |
+          set -euo pipefail
+          npm ci
+          npx electron-builder --win nsis \
+            --prepackaged staging-signed/win-unpacked \
+            --config \
+            --publish never \
+            -c.nsis.packElevateHelper=false \
+            -c.win.signtoolOptions.sign=./scripts/windows/sign-hook.cjs
+
+          if [ ! -f "$RUNNER_TEMP/injected-uninstaller.ok" ]; then
+            echo "ERRO: sign-hook.cjs nao reinjetou o uninstaller assinado." >&2
+            exit 1
+          fi
+          if [ ! -s "release/Infinity-Setup.exe" ] || [ ! -s "release/latest.yml" ]; then
+            echo "ERRO: release/Infinity-Setup.exe ou release/latest.yml ausentes." >&2
+            exit 1
+          fi
+          mkdir -p StagingInstaller
+          cp release/Infinity-Setup.exe release/latest.yml StagingInstaller/
+          ls -la StagingInstaller
+
+      - name: Upload staging instalador para assinatura final
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: staging-installer-windows-x64
+          path: StagingInstaller
+          retention-days: 1
+
+  sign-installer-windows-x64:
+    name: Assinar instalador final Infinity-Setup.exe
+    needs: [package-signed-windows-x64]
+    if: inputs.assinar
+    runs-on: windows-2022
+    environment: windows-signing
+    permissions:
+      contents: read
+    steps:
+      - name: Conferir credenciais Certum SimplySign
+        shell: bash
+        env:
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CERTUM_EMAIL:-}" ] || [ -z "${CERTUM_OTP:-}" ]; then
+            echo "ERRO: secrets CERTUM_EMAIL e CERTUM_OTP ausentes no Environment 'windows-signing'." >&2
+            exit 1
+          fi
+          echo "OK: credenciais Certum presentes (email len=${#CERTUM_EMAIL}; otp len=${#CERTUM_OTP})"
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Download staging instalador
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: staging-installer-windows-x64
+          path: ./SignOutput
+
+      - name: Baixar e verificar SHA256 do ssign
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tools = Join-Path $env:RUNNER_TEMP 'sign-tools'
+          New-Item -ItemType Directory -Force -Path $tools | Out-Null
+
+          $ssignZip = Join-Path $tools 'ssign.zip'
+          Invoke-WebRequest -Uri "https://github.com/Le-Syl21/ssign/releases/download/$($env:SSIGN_VERSION)/ssign-windows-x86_64.zip" -OutFile $ssignZip
+          $actual = (Get-FileHash -Path $ssignZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:SSIGN_WIN_ZIP_SHA256.ToLowerInvariant()) {
+            throw "SHA256 divergente em $ssignZip (obtido=$actual, esperado=$($env:SSIGN_WIN_ZIP_SHA256))"
+          }
+          Write-Host "OK SHA256 $ssignZip ($actual)"
+
+          Expand-Archive -Path $ssignZip -DestinationPath $tools -Force
+          $ssignExe = Join-Path $tools 'ssign.exe'
+          if (-not (Test-Path $ssignExe)) { throw "ssign.exe nao encontrado apos extracao: $ssignExe" }
+          "SIGN_TOOLS=$tools" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Assinar e verificar Infinity-Setup.exe (ssign + RFC 3161 + signtool)
+        shell: bash
+        env:
+          CERTUM_EMAIL: ${{ secrets.CERTUM_EMAIL }}
+          CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
+          SIGN_EXPECTED_PUBLISHER: ${{ vars.SIGN_EXPECTED_PUBLISHER }}
+          XDG_RUNTIME_DIR: ${{ runner.temp }}\ssign-cache
+        run: |
+          set -euo pipefail
+          "$SIGN_TOOLS/ssign.exe" \
+            -n "Infinity Desktop" \
+            -u "https://infinity.voxcity.com.br" \
+            --timestamp-url "$CERTUM_TSA_URL" \
+            ./SignOutput/Infinity-Setup.exe
+
+          VER_ARGS=(--arquivos ./SignOutput/Infinity-Setup.exe)
+          if [ -n "${SIGN_EXPECTED_PUBLISHER:-}" ]; then
+            VER_ARGS+=(--editor "$SIGN_EXPECTED_PUBLISHER")
+          fi
+          python3 scripts/windows/assinatura.py verificar "${VER_ARGS[@]}"
+
+      - name: Limpar cache temporario de sessao Certum
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'ssign-cache')
+
+      - name: Upload staging instalador assinado
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: staging-signed-installer-windows-x64
+          path: ./SignOutput
+          retention-days: 1
+
+  finalize-artifacts-windows-x64:
+    name: Regerar blockmap, latest.yml e auditar instalador final
+    needs: [build-windows-x64, sign-installer-windows-x64]
+    if: always() && needs.build-windows-x64.result == 'success' && (!inputs.assinar || needs.sign-installer-windows-x64.result == 'success')
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Download instalador assinado
+        if: inputs.assinar
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: staging-signed-installer-windows-x64
+          path: ./FinalOutput
+
+      - name: Download instalador sem assinatura (modo teste)
+        if: ${{ !inputs.assinar }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: staging-unsigned-installer-windows-x64
+          path: ./FinalOutput
+
+      - name: Regerar blockmap e recalcular latest.yml
+        shell: bash
+        env:
+          VERSION: ${{ needs.build-windows-x64.outputs.version }}
+          ASSINAR: ${{ inputs.assinar }}
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          APP_BUILDER="node_modules/app-builder-bin/win/x64/app-builder.exe"
+          if [ ! -f "$APP_BUILDER" ]; then
+            echo "ERRO: app-builder.exe nao encontrado em $APP_BUILDER." >&2
+            exit 1
+          fi
+          "$APP_BUILDER" blockmap \
+            --input FinalOutput/Infinity-Setup.exe \
+            --output FinalOutput/Infinity-Setup.exe.blockmap
+
+          python3 scripts/windows/assinatura.py atualizar-latest-yml \
+            --installer FinalOutput/Infinity-Setup.exe \
+            --latest-yml FinalOutput/latest.yml \
+            --blockmap FinalOutput/Infinity-Setup.exe.blockmap \
+            --versao "$VERSION"
+
+      - name: Auditar assinatura externa, compatibilidade electron-updater e conteudo interno
+        if: inputs.assinar
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/windows/assinatura.py verificar \
+            --arquivos FinalOutput/Infinity-Setup.exe \
+            --editor Voxcity
+
+          # Simula exatamente a validacao do electron-updater (Get-AuthenticodeSignature + parseDn)
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const { readFileSync } = require("node:fs");
+            const path = require("node:path");
+            const { parseDn } = require("builder-util-runtime");
+            const exePath = path.resolve("FinalOutput/Infinity-Setup.exe");
+            const raw = execFileSync("powershell.exe", [
+              "-NoProfile", "-NonInteractive", "-Command",
+              `Get-AuthenticodeSignature -LiteralPath '\''${exePath}'\'' | ConvertTo-Json -Compress`
+            ], { encoding: "utf8" });
+            const sig = JSON.parse(raw);
+            if (sig.Status !== 0) {
+              throw new Error(`Get-AuthenticodeSignature Status=${sig.Status}`);
+            }
+            const yml = readFileSync("electron-builder.yml", "utf8");
+            const expected = "CN=VOXCITY TECNOLOGIA LTDA, O=VOXCITY TECNOLOGIA LTDA, C=BR";
+            if (!yml.includes(expected)) {
+              throw new Error("publisherName esperado ausente em electron-builder.yml");
+            }
+            const subject = parseDn(sig.SignerCertificate.Subject);
+            const dn = parseDn(expected);
+            const ok = Array.from(dn.keys()).every((k) => dn.get(k) === subject.get(k));
+            if (!ok) {
+              throw new Error(`parseDn divergente: Subject=${sig.SignerCertificate.Subject}`);
+            }
+            console.log(`OK electron-updater verifySignature simulado: ${sig.SignerCertificate.Subject}`);
+          '
+
+          SEVENZ=$(command -v 7z || echo "/c/Program Files/7-Zip/7z.exe")
+          AUDIT_DIR="$RUNNER_TEMP/audit-setup"
+          rm -rf "$AUDIT_DIR"
+          mkdir -p "$AUDIT_DIR/app"
+          "$SEVENZ" e -y -o"$AUDIT_DIR" FinalOutput/Infinity-Setup.exe '$R0/Uninstall Infinity.exe' '$PLUGINSDIR/app-64.7z' >/dev/null
+          "$SEVENZ" x -y -o"$AUDIT_DIR/app" "$AUDIT_DIR/app-64.7z" >/dev/null
+
+          python3 scripts/windows/assinatura.py verificar \
+            --arquivos "$AUDIT_DIR/Uninstall Infinity.exe" \
+            --editor Voxcity
+
+          python3 scripts/windows/assinatura.py verificar \
+            --arquivos "$AUDIT_DIR/app/Infinity.exe" "$AUDIT_DIR/app/resources/elevate.exe" \
+            --editor Voxcity
+
+          if ! grep -Fq "CN=VOXCITY TECNOLOGIA LTDA, O=VOXCITY TECNOLOGIA LTDA, C=BR" "$AUDIT_DIR/app/resources/app-update.yml"; then
+            echo "ERRO: publisherName da Voxcity ausente em app-update.yml dentro do Infinity-Setup.exe." >&2
+            exit 1
+          fi
+
+          # Confirma que todas as DLLs internas estao assinadas (Voxcity ou terceiro valido como d3dcompiler_47.dll)
+          mapfile -t DLLS < <(find "$AUDIT_DIR/app" -maxdepth 2 -type f -iname "*.dll" | sort)
+          if [ "${#DLLS[@]}" -gt 0 ]; then
+            python3 scripts/windows/assinatura.py verificar \
+              --arquivos "${DLLS[@]}" \
+              --sem-timestamp \
+              --qualquer-algoritmo
+          fi
+          rm -rf "$AUDIT_DIR"
+
+      - name: Conferir saida final (exe + blockmap + latest.yml)
+        shell: bash
+        env:
+          VERSION: ${{ needs.build-windows-x64.outputs.version }}
+          ASSINAR: ${{ inputs.assinar }}
+        run: |
+          set -euo pipefail
+          python3 scripts/windows/assinatura.py conferir-saida \
+            --pasta FinalOutput \
+            --versao "$VERSION" \
+            --assinado "$ASSINAR"
+          echo "=== latest.yml ==="
+          cat FinalOutput/latest.yml
+          echo "=== sha256sum ==="
+          sha256sum FinalOutput/*
+
+      - name: Upload artefato final (assinado)
+        if: inputs.assinar
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: infinity-desktop-windows-x64-v${{ needs.build-windows-x64.outputs.version }}
+          path: ./FinalOutput/*
+
+      - name: Upload artefato final (sem assinatura - teste)
+        if: ${{ !inputs.assinar }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: infinity-desktop-windows-x64-v${{ needs.build-windows-x64.outputs.version }}-unsigned
+          path: ./FinalOutput/*
+
+  publish-github-release:
+    name: Publicar GitHub Release oficial
+    needs: [build-windows-x64, finalize-artifacts-windows-x64]
+    if: inputs.publicar_release == true && inputs.assinar == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Download artefato final assinado
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: infinity-desktop-windows-x64-v${{ needs.build-windows-x64.outputs.version }}
+          path: ./FinalOutput
+
+      - name: Revalidar travas e publicar GitHub Release
+        shell: bash
+        env:
+          VERSION: ${{ needs.build-windows-x64.outputs.version }}
+          TAG_ESPERADA: ${{ inputs.tag_esperada }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "ERRO: publicacao permitida apenas na main (atual: $GITHUB_REF)." >&2
+            exit 1
+          fi
+          TAG="v${VERSION}"
+          if [ "$TAG_ESPERADA" != "$TAG" ]; then
+            echo "ERRO: tag_esperada ('$TAG_ESPERADA') diverge de '$TAG'." >&2
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "ERRO: release '$TAG' ja existe." >&2
+            exit 1
+          fi
+
+          python3 scripts/windows/assinatura.py conferir-saida \
+            --pasta FinalOutput \
+            --versao "$VERSION" \
+            --assinado true
+
+          gh release create "$TAG" \
+            FinalOutput/Infinity-Setup.exe \
+            FinalOutput/Infinity-Setup.exe.blockmap \
+            FinalOutput/latest.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Infinity Desktop $TAG" \
+            --generate-notes \
+            --target "$GITHUB_SHA"
+
+  cleanup-staging-artifacts:
+    name: Limpar artefatos intermediarios (staging)
+    needs:
+      - build-windows-x64
+      - sign-internals-windows-x64
+      - package-signed-windows-x64
+      - sign-installer-windows-x64
+      - finalize-artifacts-windows-x64
+      - publish-github-release
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Remover artefatos staging-* deste run
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRunArtifacts({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: context.runId,
+              per_page: 100,
+            });
+            for (const art of data.artifacts) {
+              if (art.name.startsWith('staging-') && !art.expired) {
+                await github.rest.actions.deleteArtifact({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  artifact_id: art.id,
+                });
+                core.info(`Artefato intermediario removido: ${art.name} (id=${art.id})`);
+              }
+            }

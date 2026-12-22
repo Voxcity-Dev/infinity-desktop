@@ -14,6 +14,7 @@ Até a 1.0.0 (19/02/2026) o instalador levava uma cópia do `infinity-frontend/d
 | `src/main/ipc-handlers.ts`, `startup.ts`, `updater.ts`, `tray.ts` | Os canais da ponte e a bandeja |
 | `src/preload/index.ts` | `window.electronAPI` (contextBridge). Sai em `.cjs` porque a janela roda com `sandbox: true` |
 | `src/renderer/index.html` | A página "sem conexão" (Vox Midnight); volta sozinha ao site |
+| `scripts/windows/assinatura.py`, `sign-hook.cjs` | Seleção de PE internos, isolamento do desinstalador NSIS, `signtool verify /pa /tw`, recálculo de `latest.yml` e validação do `.blockmap` |
 
 O consumidor da ponte é `infinity-frontend/src/shared/utils/electron.utils.ts` (tipo `ElectronAPI`) e `src/shared/hooks/useElectronIntegration.ts`. Canal novo → skill `electron-ipc-bridge`; mudança do front que pode precisar de adaptação aqui → agente `desktop-sync-watcher`.
 
@@ -29,15 +30,23 @@ O consumidor da ponte é `infinity-frontend/src/shared/utils/electron.utils.ts` 
 ```bash
 npm ci
 npm run typecheck
-npm test                      # vitest — navegação, deep link e a guarda soDoApp de cada canal
-npm run dev                   # precisa do front em :5173 (npm run dev:frontend)
-npm run build:win             # instalador NSIS em release/
+npm test                                    # vitest — navegação, deep link, soDoApp, instalador e assinatura
+python3 -B scripts/windows/test_assinatura.py -v
+npm run dev                                 # precisa do front em :5173 (npm run dev:frontend)
+npm run build:win                           # instalador NSIS em release/
 ```
 
 Na VPS (sem GTK do sistema), a janela abre sob `xvfb-run` com a GTK extraída numa pasta local (`apt-get download libgtk-3-0t64 …` + `dpkg-deb -x`, `LD_LIBRARY_PATH`). O QA da casca usa o `_electron` do Playwright do `infinity-frontend`.
 
-## Release
+## Release e assinatura digital Windows
 
-Branch: este repo não tem `homolog`; a task-branch nasce da `main` e integra nela. Release = tag `vX.Y.Z` + `electron-builder --win --publish always` no repo `Voxcity-Dev/infinity-desktop` (o `electron-updater` dos instalados lê as releases de lá). Publicar release atinge todo mundo que tem o app instalado: só com GO nomeando a versão.
+Branch: este repo não tem `homolog`; a task-branch nasce da `main` e integra nela. Publicar release atinge todo mundo que tem o app instalado (`electron-updater` lê as releases de `Voxcity-Dev/infinity-desktop`): **só com GO explícito do dono nomeando a versão** (`vX.Y.Z`).
 
-Ainda sem assinatura de código: o Windows mostra o aviso do SmartScreen na instalação.
+- **Workflow oficial:** `.github/workflows/infinity-desktop-windows.yml` (`workflow_dispatch`, runner `windows-2022`).
+  - `assinar=true` (padrão) e `publicar_release=false` (padrão): gera artefato assinado (`Infinity-Setup.exe`, `Infinity-Setup.exe.blockmap` e `latest.yml`) para conferência sem publicar release.
+  - `publicar_release=true`: exige `assinar=true`, branch `main`, `tag_esperada=v<package.json>` e release ainda inexistente.
+- **Assinatura digital (Certum OV Cloud / `VOXCITY TECNOLOGIA LTDA`):**
+  - Isolada em dois jobs dedicados sob o GitHub Environment protegido `windows-signing` (revisor obrigatório `voxcitydev`, segredos `CERTUM_EMAIL`/`CERTUM_OTP` e variável `SIGN_EXPECTED_PUBLISHER=Voxcity`), sem `npm ci` nem `node_modules` nos jobs que leem `CERTUM_OTP`.
+  - Assina com `ssign` (v0.1.12, SHA-256 fixado) + timestamp RFC 3161 (`http://time.certum.pl/`) todos os PE internos sem assinatura (`Infinity.exe`, `resources/elevate.exe` e DLLs sem assinatura), o desinstalador (`Uninstall Infinity.exe`, capturado e reinjetado via `scripts/windows/sign-hook.cjs`) e o instalador final (`Infinity-Setup.exe`), preservando DLLs terceiras já assinadas (como `d3dcompiler_47.dll`).
+  - Após assinar `Infinity-Setup.exe`, regera `Infinity-Setup.exe.blockmap` via `app-builder.exe blockmap`, recalcula `latest.yml` (`sha512` e `size`) e valida assinatura externa (`signtool verify /pa /tw /v` + simulação `parseDn` do `electron-updater`) e conteúdo interno.
+- **`electron-builder.yml`:** declara `win.signtoolOptions.publisherName` com `"CN=VOXCITY TECNOLOGIA LTDA, O=VOXCITY TECNOLOGIA LTDA, C=BR"` e `signingHashAlgorithms: ["sha256"]`, gravando `publisherName` em `resources/app-update.yml` para blindar todas as atualizações automáticas futuras (PCs em `v1.1.1` sem `publisherName` fazem a transição limpa para a versão assinada).
