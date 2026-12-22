@@ -444,7 +444,7 @@ jobs:
   finalize-artifacts-windows-x64:
     name: Regerar blockmap, latest.yml e auditar instalador final
     needs: [build-windows-x64, sign-installer-windows-x64]
-    if: always() && needs.build-windows-x64.result == 'success' && (!inputs.assinar || needs.sign-installer-windows-x64.result == 'success')
+    if: ${{ !cancelled() && needs.build-windows-x64.result == 'success' && (!inputs.assinar || needs.sign-installer-windows-x64.result == 'success') }}
     runs-on: windows-2022
     permissions:
       contents: read
@@ -554,7 +554,7 @@ jobs:
           fi
 
           # Confirma que todas as DLLs internas estao assinadas (Voxcity ou terceiro valido como d3dcompiler_47.dll)
-          mapfile -t DLLS < <(find "$AUDIT_DIR/app" -maxdepth 2 -type f -iname "*.dll" | sort)
+          mapfile -t DLLS < <(find "$AUDIT_DIR/app" -type f -iname "*.dll" | sort)
           if [ "${#DLLS[@]}" -gt 0 ]; then
             python3 scripts/windows/assinatura.py verificar \
               --arquivos "${DLLS[@]}" \

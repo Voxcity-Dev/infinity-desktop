@@ -127,7 +127,7 @@ def _criar_blockmap_valido(destino: Path, sizes: list[int]) -> None:
                 "name": "file",
                 "offset": 0,
                 "sizes": sizes,
-                "hashes": [f"hash-{i}" for i in range(len(sizes))],
+                "checksums": [f"checksum-{i}" for i in range(len(sizes))],
             }
         ],
     }
@@ -313,11 +313,11 @@ class TestLatestYmlEBlockmap(unittest.TestCase):
     def test_atualizar_latest_yml_e_conferir_saida_com_sucesso(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pasta = Path(tmp)
-            conteudo_exe = b"MZ" + b"X" * 1024
             installer = pasta / "Infinity-Setup.exe"
-            installer.write_bytes(conteudo_exe)
+            _criar_pe_stub(installer, pe64=True, cert_offset=512, cert_size=4096)
+            conteudo_exe = installer.read_bytes()
             blockmap = pasta / "Infinity-Setup.exe.blockmap"
-            _criar_blockmap_valido(blockmap, [500, len(conteudo_exe) - 500])
+            _criar_blockmap_valido(blockmap, [128, len(conteudo_exe) - 128])
             latest_yml = pasta / "latest.yml"
             latest_yml.write_text(
                 "version: 1.2.0\nreleaseDate: '2026-12-21T23:50:00.000Z'\n",
@@ -339,14 +339,43 @@ class TestLatestYmlEBlockmap(unittest.TestCase):
             self.assertEqual(resumo["size"], len(conteudo_exe))
             self.assertEqual(resumo["sha512"], esperado_sha512)
 
+    def test_conferir_saida_rejeita_instalador_sem_assinatura_pe_quando_assinado_true(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pasta = Path(tmp)
+            installer = pasta / "Infinity-Setup.exe"
+            _criar_pe_stub(installer, pe64=True, cert_offset=0, cert_size=0)
+            blockmap = pasta / "Infinity-Setup.exe.blockmap"
+            _criar_blockmap_valido(blockmap, [installer.stat().st_size])
+            latest_yml = pasta / "latest.yml"
+            assinatura.atualizar_latest_yml(installer, latest_yml, "1.2.0", blockmap)
+
+            # assinado=False aceita PE sem Security Directory
+            assinatura.conferir_saida(pasta, versao="1.2.0", assinado=False)
+            # assinado=True deve recusar PE sem Security Directory
+            with self.assertRaises(RuntimeError) as ctx:
+                assinatura.conferir_saida(pasta, versao="1.2.0", assinado=True)
+            self.assertIn("Security Directory", str(ctx.exception))
+
+    def test_validar_blockmap_rejeita_chave_hashes_errada(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bm = Path(tmp) / "errado.blockmap"
+            payload = {
+                "version": "2",
+                "files": [{"name": "file", "offset": 0, "sizes": [100], "hashes": ["abc"]}],
+            }
+            bm.write_bytes(gzip.compress(json.dumps(payload).encode("utf-8")))
+            with self.assertRaises(RuntimeError) as ctx:
+                assinatura.validar_blockmap(bm, 100)
+            self.assertIn("checksums", str(ctx.exception))
+
     def test_conferir_saida_rejeita_divergencias_e_extras(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pasta = Path(tmp)
-            conteudo_exe = b"MZ" + b"A" * 2048
             installer = pasta / "Infinity-Setup.exe"
-            installer.write_bytes(conteudo_exe)
+            _criar_pe_stub(installer, pe64=True, cert_offset=512, cert_size=4096)
+            conteudo_exe = installer.read_bytes()
             blockmap = pasta / "Infinity-Setup.exe.blockmap"
-            _criar_blockmap_valido(blockmap, [1000, len(conteudo_exe) - 1000])
+            _criar_blockmap_valido(blockmap, [128, len(conteudo_exe) - 128])
             latest_yml = pasta / "latest.yml"
             assinatura.atualizar_latest_yml(installer, latest_yml, "1.2.0", blockmap)
 
@@ -372,14 +401,16 @@ class TestLatestYmlEBlockmap(unittest.TestCase):
             self.assertIn("version em latest.yml", str(ctx_ver.exception))
 
             # Blockmap com soma de blocos errada
-            _criar_blockmap_valido(blockmap, [1000, 500])
+            _criar_blockmap_valido(blockmap, [100, 50])
             with self.assertRaises(RuntimeError) as ctx_bm:
                 assinatura.conferir_saida(pasta, "1.2.0", assinado=True)
             self.assertIn("soma dos blocos", str(ctx_bm.exception))
 
-            # Restaura blockmap mas altera bytes do exe (quebra sha512/size)
-            _criar_blockmap_valido(blockmap, [1000, len(conteudo_exe) - 1000])
-            installer.write_bytes(b"MZ" + b"B" * 2048)
+            # Restaura blockmap mas altera bytes finais do PE (quebra sha512 mantendo Security Directory)
+            _criar_blockmap_valido(blockmap, [128, len(conteudo_exe) - 128])
+            alterado = bytearray(conteudo_exe)
+            alterado[-1] ^= 0xFF
+            installer.write_bytes(bytes(alterado))
             with self.assertRaises(RuntimeError) as ctx_hash:
                 assinatura.conferir_saida(pasta, "1.2.0", assinado=True)
             self.assertIn("sha512", str(ctx_hash.exception))

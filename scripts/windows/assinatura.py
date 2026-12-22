@@ -372,13 +372,15 @@ def validar_blockmap(blockmap_path: Path, tamanho_esperado: int) -> dict[str, ob
     if not isinstance(f0, dict):
         raise RuntimeError(f"entrada files[0] invalida em {blockmap_path}")
     sizes = f0.get("sizes")
-    hashes = f0.get("hashes")
-    if not isinstance(sizes, list) or not isinstance(hashes, list) or not sizes:
-        raise RuntimeError(f"listas 'sizes'/'hashes' ausentes ou vazias em {blockmap_path}")
-    if len(sizes) != len(hashes):
+    checksums = f0.get("checksums")
+    if not isinstance(sizes, list) or not isinstance(checksums, list) or not sizes:
+        raise RuntimeError(f"listas 'sizes'/'checksums' ausentes ou vazias em {blockmap_path}")
+    if len(sizes) != len(checksums):
         raise RuntimeError(
-            f"blockmap inconsistente em {blockmap_path}: {len(sizes)} sizes vs {len(hashes)} hashes"
+            f"blockmap inconsistente em {blockmap_path}: {len(sizes)} sizes vs {len(checksums)} checksums"
         )
+    if any(not isinstance(c, str) or not c.strip() for c in checksums):
+        raise RuntimeError(f"blockmap contem checksum invalido em {blockmap_path}")
     if any(not isinstance(s, int) or isinstance(s, bool) or s <= 0 for s in sizes):
         raise RuntimeError(f"blockmap contem tamanho de bloco invalido em {blockmap_path}")
 
@@ -567,6 +569,10 @@ def conferir_saida(pasta: Path, versao: str, assinado: bool) -> dict[str, object
             raise RuntimeError(f"artefato esperado ausente ou vazio: {arq}")
 
     tamanho_real = installer.stat().st_size
+    if assinado and not _tem_assinatura_pe(installer):
+        raise RuntimeError(
+            f"instalador sem Security Directory (assinatura Authenticode ausente): {installer}"
+        )
     sha512_real = sha512_base64_arquivo(installer)
     bm_info = validar_blockmap(blockmap, tamanho_real)
 
