@@ -31,8 +31,8 @@ describe('nomeSeguro', () => {
 
 describe('caminhoLivre', () => {
   it('numera quando o nome já existe', async () => {
-    const ocupados = new Set(['/p/foto.png', '/p/foto (2).png'])
-    expect(await caminhoLivre('/p', 'foto.png', async (c) => ocupados.has(c))).toBe('/p/foto (3).png')
+    const ocupados = new Set([join('/p', 'foto.png'), join('/p', 'foto (2).png')])
+    expect(await caminhoLivre('/p', 'foto.png', async (c) => ocupados.has(c))).toBe(join('/p', 'foto (3).png'))
   })
 })
 
