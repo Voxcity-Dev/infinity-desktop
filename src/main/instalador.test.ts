@@ -55,6 +55,9 @@ describe('instalador Windows (Vitrine One-Click)', () => {
     expect(nsh).toContain('0x0038241A')
     // Não dispara abertura duplicada em atualização silenciosa (/S)
     expect(nsh).toMatch(/!macro customInstall[\s\S]*?\$\{IfNot\} \$\{Silent\}[\s\S]*?StdUtils\.ExecShellAsUser/)
+    // No Windows (makensis.exe), separador '/' falha no comando File; usar '\' (cross-platform no NSIS)
+    expect(nsh).toContain('${BUILD_RESOURCES_DIR}\\installer-vitrine.bmp')
+    expect(nsh).not.toContain('${BUILD_RESOURCES_DIR}/')
   })
 
   it('configura electron-builder.yml com include do installer.nsh e sem escolha de pasta', () => {

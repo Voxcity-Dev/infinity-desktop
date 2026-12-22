@@ -132,7 +132,7 @@
 
       ; Extrai e carrega o BMP da Vitrine em dois níveis já escalado para o DPI atual
       InitPluginsDir
-      File "/oname=$PLUGINSDIR\installer-vitrine.bmp" "${BUILD_RESOURCES_DIR}/installer-vitrine.bmp"
+      File "/oname=$PLUGINSDIR\installer-vitrine.bmp" "${BUILD_RESOURCES_DIR}\installer-vitrine.bmp"
       System::Call 'user32::LoadImageW(p 0, w "$PLUGINSDIR\installer-vitrine.bmp", i 0, i $InfWinW, i $InfWinH, i 0x0010) p .r0'
       StrCpy $InfBgBitmap $0
 
