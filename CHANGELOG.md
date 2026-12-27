@@ -5,6 +5,21 @@ Entradas sob [Unreleased] são geradas pelo hook `post-commit` (release-notes do
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-27
+
+### Added
+
+- Assinatura digital Windows (Authenticode SHA-256 + timestamp RFC 3161 Certum) nos binários internos, desinstalador e instalador Infinity-Setup.exe via GitHub Actions (#54341)
+- Ponte da captura de reunião no desktop, com áudio do sistema e microfone, controlada pela bandeja (#51954)
+- Notificações nativas do Windows com avatar, attribution e ações rápidas (#53479)
+- Instalador One-Click Vitrine em Vox Midnight (#53590)
+- Novos ícones oficiais do Infinity no desktop (#54188)
+
+### Fixed
+
+- Atualizados ícones PNG e ICO da marca para o verde oficial #9ac31c (#54193)
+- Corrigido separador de caminho NSIS no Windows (installer.nsh) e compatibilidade de teste de caminho no Windows CI (#54341)
+
 ## [1.1.1] - 2026-11-26
 
 ### Fixed
